@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jo-Ann &amp; Richard | Wedding Album</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600&family=Pinyon+Script&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#3d1f27;--wine:#6b2737;--gold:#b4975a;--paper:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:1.15rem/1.5 "Cormorant Garamond",Georgia,serif;text-align:center}
+header{padding:3rem 1rem 2rem;margin:.75rem;border:1px solid var(--gold);outline:1px solid var(--gold);outline-offset:4px}
+h1{font:400 clamp(3rem,13vw,5.5rem)/1.15 "Pinyon Script",cursive;margin:0;color:var(--wine)}
+header p{margin:.5rem 0 1.5rem}
+label{display:inline-block;background:var(--wine);color:#fff;padding:.85rem 2.2rem;border-radius:99px;font-weight:600;cursor:pointer}
+label:focus-within{outline:3px solid var(--gold);outline-offset:3px}
+input{position:absolute;opacity:0;width:1px;height:1px}
+#status{min-height:1.5em;margin:1rem 0 0}
+#gallery{columns:4 220px;column-gap:8px;padding:1rem 8px;column-count:4}
+#gallery button{all:unset;display:block;width:100%;margin-bottom:8px;break-inside:avoid;cursor:zoom-in}
+#gallery button:focus-visible{outline:3px solid var(--gold)}
+#gallery img{display:block;width:100%}
+@media(max-width:800px){#gallery{column-count:2}}
+dialog{border:0;padding:0;background:transparent;max-width:96vw;text-align:center}
+dialog::backdrop{background:rgba(30,12,18,.93)}
+dialog img{display:block;max-width:96vw;max-height:80vh;margin:auto}
+dialog a,dialog button{display:inline-block;margin:.8rem .4rem 0;font:inherit;background:#fff;color:var(--ink);border:0;border-radius:99px;padding:.4rem 1.4rem;text-decoration:none;cursor:pointer}
+</style>
+</head>
+<body>
+<header>
+  <h1>Jo-Ann &amp; Richard</h1>
+  <p>December 26, 2026 in Laredo, Texas<br>Share the moments you caught.</p>
+  <label>Add your photos<input id="files" type="file" accept="image/*" multiple></label>
+  <p id="status" role="status"></p>
+</header>
+<main id="gallery"></main>
+<dialog id="viewer">
+  <img id="big" alt="Wedding photo">
+  <a id="save">Save photo</a><button id="remove">Remove</button><button onclick="viewer.close()">Close</button>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two values from Supabase here (see README)
+const SUPABASE_URL = "https://zrtiapiayroqdbuyckim.supabase.co";
+const SUPABASE_KEY = "sb_publishable_M_rSMr7doJL0Ep95ulXO3w_rfZ1p0nX";
+
+const $ = id => document.getElementById(id);
+const say = text => $("status").textContent = text;
+const ready = SUPABASE_URL.startsWith("https://");
+const db = ready && supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const store = ready && db.storage.from("wedding");
+const url = path => store.getPublicUrl(path).data.publicUrl;
+
+async function load() {
+  if (!ready) return say("The album isn’t connected yet.");
+  const names = [];
+  for (let offset = 0; ; offset += 100) {
+    const { data, error } = await store.list("thumb", { limit: 100, offset, sortBy: { column: "created_at", order: "desc" } });
+    if (error) return say("Couldn’t load the album. Please refresh.");
+    names.push(...data.map(f => f.name).filter(n => n.endsWith(".jpg")));
+    if (data.length < 100) break;
+  }
+  $("gallery").replaceChildren(...names.map(name => {
+    const button = document.createElement("button");
+    const img = new Image();
+    img.loading = "lazy";
+    img.alt = "Wedding photo";
+    img.src = url("thumb/" + name);
+    button.append(img);
+    button.onclick = () => {
+      $("big").src = url("full/" + name);
+      $("save").href = url("full/" + name) + "?download=" + name;
+      prepareSave(name);
+      $("remove").onclick = () => removePhoto(name);
+      $("viewer").showModal();
+    };
+    return button;
+  }));
+  if (!names.length) say("No photos yet. Be the first to add one.");
+}
+
+// iPhones can only add to Photos through the share menu ("Save Image")
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let current;
+
+async function prepareSave(name) {
+  current = name;
+  const link = $("save");
+  link.onclick = null;
+  link.textContent = "Save photo";
+  if (!isIOS || !navigator.canShare) return;
+  link.textContent = "Getting photo ready…";
+  link.onclick = e => e.preventDefault();
+  let file;
+  try {
+    const response = await fetch(url("full/" + name));
+    if (response.ok) file = new File([await response.blob()], name, { type: "image/jpeg" });
+  } catch {}
+  if (current !== name) return;
+  const canShare = file && navigator.canShare({ files: [file] });
+  link.textContent = canShare ? "Save to Photos" : "Save photo";
+  link.onclick = canShare ? e => {
+    e.preventDefault();
+    navigator.share({ files: [file] }).catch(() => {});
+  } : null;
+}
+
+// Hides a photo from the album. The file itself stays in storage.
+async function removePhoto(name) {
+  if (!confirm("Remove this photo from the album for everyone?")) return;
+  const { error } = await db.from("hidden").insert({ name });
+  if (error && error.code !== "23505") return alert("Couldn’t remove the photo. Please try again.");
+  $("viewer").close();
+  await load();
+  say("Photo removed from the album.");
+}
+
+// Shrinks photos so they upload quickly and fit the free storage
+async function shrink(file, max) {
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(), "image/jpeg", 0.85));
+}
+
+$("files").onchange = async e => {
+  const files = [...e.target.files];
+  if (!ready || !files.length) return;
+  e.target.disabled = true;
+  let failed = 0;
+  for (const [i, file] of files.entries()) {
+    say(`Uploading ${i + 1} of ${files.length}. Keep this page open.`);
+    try {
+      const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+      for (const [folder, size] of [["full", 2048], ["thumb", 500]]) {
+        const { error } = await store.upload(`${folder}/${name}`, await shrink(file, size), { contentType: "image/jpeg" });
+        if (error) throw error;
+      }
+    } catch { failed++; }
+  }
+  e.target.disabled = false;
+  e.target.value = "";
+  await load();
+  say(failed ? `${files.length - failed} added, ${failed} didn’t upload. Please try those again.` : "Added to the album. Thank you!");
+};
+
+load();
+</script>
+</body>
+</html>
